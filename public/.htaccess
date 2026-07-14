@@ -1,0 +1,8 @@
+RewriteEngine On
+
+# Bỏ qua nếu người dùng truy cập trực tiếp vào một file hoặc thư mục có thật (như css, js, hình ảnh)
+RewriteCond %{REQUEST_FILENAME} !-f
+RewriteCond %{REQUEST_FILENAME} !-d
+
+# Đẩy tất cả các request khác về index.php kèm theo tham số url
+RewriteRule ^(.*)$ index.php?url=$1 [QSA,L]

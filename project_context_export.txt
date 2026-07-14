@@ -1,0 +1,705 @@
+========================================================
+TÓM TẮT KIẾN TRÚC VÀ MÃ NGUỒN DỰ ÁN
+Thời gian xuất: 2026-07-11 18:11:02
+========================================================
+
+### 1. SƠ ĐỒ CẤU TRÚC THƯ MỤC:
+speech_to_text_project/
+├── .git
+├── .gitignore
+├── README.md
+├── app
+│   ├── Controllers
+│   │   ├── AuthController.php
+│   │   ├── HomeController.php
+│   │   └── LectureController.php
+│   ├── Models
+│   │   ├── Lecture.php
+│   │   └── User.php
+│   ├── Services
+│   │   ├── SpeechToTextService.php
+│   │   └── TextFormatterService.php
+│   └── Views
+│       ├── auth
+│       │   ├── login.php
+│       │   └── register.php
+│       ├── layouts
+│       │   ├── footer.php
+│       │   └── header.php
+│       └── lectures
+│           ├── create.php
+│           ├── index.php
+│           └── show.php
+├── composer.json
+├── config
+│   └── database.php
+├── core
+│   └── Router.php
+├── database
+│   └── schema.sql
+├── docs
+│   └── Bao_cao.docx
+└── public
+    ├── .htaccess
+    ├── css
+    │   └── style.css
+    ├── index.php
+    ├── js
+    │   ├── app.js
+    │   └── recorder.js
+    └── uploads
+
+========================================================
+
+### 2. CHI TIẾT MÃ NGUỒN TỪNG FILE:
+
+
+/******************************************************************
+ * ĐỊA CHỈ FILE: app/Controllers/AuthController.php
+ ******************************************************************/
+
+
+
+
+/******************************************************************
+ * ĐỊA CHỈ FILE: app/Controllers/HomeController.php
+ ******************************************************************/
+
+<?php
+class HomeController {
+    public function index() {
+        echo "<h1>Chào mừng bạn đến với dự án Ghi chú AI!</h1>";
+    }
+}
+
+
+/******************************************************************
+ * ĐỊA CHỈ FILE: app/Controllers/LectureController.php
+ ******************************************************************/
+
+<?php
+// app/Controllers/LectureController.php
+
+require_once __DIR__ . '/../Services/SpeechToTextService.php';
+
+class LectureController {
+
+    public function processAudio() {
+        header('Content-Type: application/json');
+        ini_set('max_execution_time', 300); // Cho phép chạy tối đa 5 phút
+
+        if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
+            echo json_encode(['status' => 'error', 'message' => 'Method not allowed']);
+            return;
+        }
+
+        if (!isset($_FILES['mediaFile'])) {
+            echo json_encode(['status' => 'error', 'message' => 'Không tìm thấy file tải lên.']);
+            return;
+        }   
+
+        $file = $_FILES['mediaFile'];
+        $fileName = basename($file['name']);
+        
+        // Đường dẫn tuyệt đối trỏ tới public/uploads/audios/
+        $uploadDir = __DIR__ . '/../../public/uploads/audios/';
+        $targetPath = $uploadDir . time() . '_' . $fileName;
+        $fileType = $file['type'];
+
+        // 1. Validate File
+        $allowedTypes = ['audio/mpeg', 'audio/mp3', 'audio/wav', 'audio/ogg', 'video/mp4', 'video/mpeg', 'audio/x-m4a'];
+        if (!in_array($fileType, $allowedTypes) && strpos($fileType, 'audio/') === false && strpos($fileType, 'video/') === false) {
+            echo json_encode(['status' => 'error', 'message' => 'Định dạng file không hỗ trợ: ' . $fileType]);
+            return;
+        }
+
+        if ($file['size'] > 100 * 1024 * 1024) { 
+            echo json_encode(['status' => 'error', 'message' => 'Dung lượng file quá lớn (>100MB).']);
+            return;
+        }
+
+        // 2. Lưu file tạm và gọi AI Service
+        if (move_uploaded_file($file['tmp_name'], $targetPath)) {
+            try {
+                // Khởi tạo Service
+                $speechService = new SpeechToTextService();
+                
+                // Gọi API lấy kết quả
+                $extractedText = $speechService->convertAudioToText($targetPath, $fileType, $fileName);
+                
+                // Trả về kết quả cho Frontend
+                echo json_encode([
+                    'status' => 'success',
+                    'data' => $extractedText
+                ]);
+
+            } catch (Exception $e) {
+                echo json_encode(['status' => 'error', 'message' => $e->getMessage()]);
+            } finally {
+                // Dọn dẹp: Xóa file tạm trên server để tránh rác hệ thống
+                if (file_exists($targetPath)) {
+                    unlink($targetPath);
+                }
+            }
+        } else {
+            echo json_encode(['status' => 'error', 'message' => 'Lỗi hệ thống: Không thể ghi file. Hãy kiểm tra quyền thư mục uploads.']);
+        }
+    }
+
+
+    public function create() {
+        require_once __DIR__ . '/../Views/lectures/create.php';
+    }
+}
+
+
+/******************************************************************
+ * ĐỊA CHỈ FILE: app/Models/Lecture.php
+ ******************************************************************/
+
+
+
+
+/******************************************************************
+ * ĐỊA CHỈ FILE: app/Models/User.php
+ ******************************************************************/
+
+
+
+
+/******************************************************************
+ * ĐỊA CHỈ FILE: app/Services/SpeechToTextService.php
+ ******************************************************************/
+
+<?php
+// app/Services/SpeechToTextService.php
+
+require_once __DIR__ . '/../../config/api_keys.php';
+
+class SpeechToTextService {
+    
+    private $apiKey;
+
+    public function __construct() {
+        $this->apiKey = GCP_API_KEY;
+    }
+
+    /**
+     * Xử lý file âm thanh và trả về văn bản thông qua Gemini API
+     */
+    public function convertAudioToText($filePath, $mimeType, $fileName) {
+        $fileData = file_get_contents($filePath);
+        
+        // ==========================================
+        // BƯỚC A: TẢI FILE LÊN GOOGLE GEMINI FILE API
+        // ==========================================
+        $chUpload = curl_init("https://generativelanguage.googleapis.com/upload/v1beta/files?key=" . $this->apiKey);
+        $metadata = json_encode(["file" => ["display_name" => $fileName]], JSON_UNESCAPED_UNICODE);
+        $boundary = "===GeminiAPI_Boundary_" . md5(uniqid()) . "===";
+        
+        $data = "--" . $boundary . "\r\n"
+              . "Content-Type: application/json; charset=UTF-8\r\n\r\n"
+              . $metadata . "\r\n"
+              . "--" . $boundary . "\r\n"
+              . "Content-Type: " . $mimeType . "\r\n\r\n"
+              . $fileData . "\r\n"
+              . "--" . $boundary . "--\r\n";
+
+        curl_setopt($chUpload, CURLOPT_RETURNTRANSFER, true);
+        curl_setopt($chUpload, CURLOPT_POST, true);
+        // Lưu ý: Trên môi trường XAMPP localhost có thể để false, lên server thật BẮT BUỘC phải đổi thành true
+        curl_setopt($chUpload, CURLOPT_SSL_VERIFYPEER, false); 
+        curl_setopt($chUpload, CURLOPT_HTTPHEADER, [
+            "X-Goog-Upload-Protocol: multipart", 
+            "Content-Type: multipart/related; boundary=" . $boundary,
+            "Content-Length: " . strlen($data)
+        ]);
+        curl_setopt($chUpload, CURLOPT_POSTFIELDS, $data);
+        
+        $uploadRes = curl_exec($chUpload);
+        if (curl_errno($chUpload)) {
+            $error = curl_error($chUpload);
+            curl_close($chUpload);
+            throw new Exception("Lỗi kết nối cURL (Upload): " . $error);
+        }
+        
+        $uploadData = json_decode($uploadRes, true);
+        curl_close($chUpload);
+
+        if (!isset($uploadData['file']['uri'])) {
+            throw new Exception("Lỗi từ Google API (Upload): " . $uploadRes);
+        }
+
+        $fileUri = $uploadData['file']['uri'];
+
+        // ==========================================
+        // BƯỚC B: GỌI GEMINI ĐỂ TRÍCH XUẤT VĂN BẢN
+        // ==========================================
+        $prompt = "Hãy chuyển đổi nội dung âm thanh/video này thành văn bản chi tiết. Giữ nguyên ngữ cảnh và các ý chính.";
+        
+        $chGenerate = curl_init("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=" . $this->apiKey);
+        $payload = json_encode([
+            "contents" => [
+                [
+                    "parts" => [
+                        ["text" => $prompt],
+                        ["file_data" => ["mime_type" => $mimeType, "file_uri" => $fileUri]]
+                    ]
+                ]
+            ]
+        ]);
+
+        curl_setopt($chGenerate, CURLOPT_RETURNTRANSFER, true);
+        curl_setopt($chGenerate, CURLOPT_POST, true);
+        curl_setopt($chGenerate, CURLOPT_POSTFIELDS, $payload);
+        curl_setopt($chGenerate, CURLOPT_HTTPHEADER, ['Content-Type: application/json']);
+        curl_setopt($chGenerate, CURLOPT_SSL_VERIFYPEER, false);
+        
+        $response = curl_exec($chGenerate);
+        if (curl_errno($chGenerate)) {
+            $error = curl_error($chGenerate);
+            curl_close($chGenerate);
+            throw new Exception("Lỗi kết nối cURL (Generate): " . $error);
+        }
+        
+        $result = json_decode($response, true);
+        curl_close($chGenerate);
+
+        if (isset($result['candidates'][0]['content']['parts'][0]['text'])) {
+            return $result['candidates'][0]['content']['parts'][0]['text'];
+        } else {
+            throw new Exception("AI không thể xử lý nội dung. Phản hồi: " . $response);
+        }
+    }
+}
+
+
+/******************************************************************
+ * ĐỊA CHỈ FILE: app/Services/TextFormatterService.php
+ ******************************************************************/
+
+
+
+
+/******************************************************************
+ * ĐỊA CHỈ FILE: app/Views/auth/login.php
+ ******************************************************************/
+
+
+
+
+/******************************************************************
+ * ĐỊA CHỈ FILE: app/Views/auth/register.php
+ ******************************************************************/
+
+
+
+
+/******************************************************************
+ * ĐỊA CHỈ FILE: app/Views/layouts/footer.php
+ ******************************************************************/
+
+
+
+
+/******************************************************************
+ * ĐỊA CHỈ FILE: app/Views/layouts/header.php
+ ******************************************************************/
+
+
+
+
+/******************************************************************
+ * ĐỊA CHỈ FILE: app/Views/lectures/create.php
+ ******************************************************************/
+
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+    <meta charset="UTF-8">
+    <title>Upload File Âm Thanh</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+</head>
+<body class="container mt-5">
+    <h2>Upload bài giảng</h2>
+    <div class="card p-4">
+        <form id="uploadForm">
+            <div class="mb-3">
+                <label class="form-label">Chọn file âm thanh/video:</label>
+                <input type="file" id="fileInput" class="form-control" accept="audio/*,video/*">
+            </div>
+            <button type="submit" class="btn btn-primary" id="uploadBtn">Xử lý với AI</button>
+        </form>
+        
+        <p id="statusText" class="mt-3"></p>
+        
+        <div class="mt-4">
+            <label>Kết quả chuyển đổi:</label>
+            <textarea id="resultBox" class="form-control" rows="10" readonly></textarea>
+        </div>
+    </div>
+
+    <script src="/speech_to_text_project/public/js/app.js"></script>
+</body>
+</html>
+
+
+/******************************************************************
+ * ĐỊA CHỈ FILE: app/Views/lectures/index.php
+ ******************************************************************/
+
+
+
+
+/******************************************************************
+ * ĐỊA CHỈ FILE: app/Views/lectures/show.php
+ ******************************************************************/
+
+
+
+
+/******************************************************************
+ * ĐỊA CHỈ FILE: composer.json
+ ******************************************************************/
+
+
+
+
+/******************************************************************
+ * ĐỊA CHỈ FILE: config/database.php
+ ******************************************************************/
+
+<?php
+class Database {
+    private $host = "127.0.0.1";
+    private $db_name = "nien_luan_db"; // Thay bằng tên DB thật của bạn
+    private $username = "root";
+    private $password = "";
+    public $conn;
+
+    public function getConnection() {
+        $this->conn = null;
+        try {
+            $dsn = "mysql:host=" . $this->host . ";dbname=" . $this->db_name . ";charset=utf8mb4";
+            $this->conn = new PDO($dsn, $this->username, $this->password);
+            
+            // Cấu hình báo lỗi chi tiết và trả dữ liệu dạng mảng (Array)
+            $this->conn->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+            $this->conn->setAttribute(PDO::ATTR_DEFAULT_FETCH_MODE, PDO::FETCH_ASSOC);
+        } catch(PDOException $exception) {
+            die("Lỗi kết nối Cơ sở dữ liệu: " . $exception->getMessage());
+        }
+        return $this->conn;
+    }
+}
+?>
+
+
+/******************************************************************
+ * ĐỊA CHỈ FILE: core/Router.php
+ ******************************************************************/
+
+<?php
+class Router {
+    private $routes = [];
+
+    // Thêm một route vào hệ thống
+    public function add($method, $route, $handler) {
+        $this->routes[] = [
+            'method' => $method,
+            'route' => $route,
+            'handler' => $handler
+        ];
+    }
+
+    // Xử lý request hiện tại
+    public function dispatch() {
+        $url = isset($_GET['url']) ? '/' . rtrim($_GET['url'], '/') : '/';
+        $method = $_SERVER['REQUEST_METHOD'];
+
+        foreach ($this->routes as $route) {
+            if ($route['method'] === $method && $route['route'] === $url) {
+                // Tách Controller và Action (VD: LectureController@processAudio)
+                $parts = explode('@', $route['handler']);
+                $controllerName = $parts[0];
+                $action = $parts[1];
+
+                // Gọi file Controller tương ứng
+                $controllerFile = __DIR__ . '/../app/Controllers/' . $controllerName . '.php';
+                if (file_exists($controllerFile)) {
+                    require_once $controllerFile;
+                    $controller = new $controllerName();
+                    $controller->$action();
+                    return;
+                }
+            }
+        }
+
+        // Nếu không khớp route nào
+        header("HTTP/1.0 404 Not Found");
+        echo "404 - Không tìm thấy trang!";
+    }
+}
+?>
+
+
+/******************************************************************
+ * ĐỊA CHỈ FILE: database/schema.sql
+ ******************************************************************/
+
+CREATE DATABASE IF NOT EXISTS nien_luan_db;
+USE nien_luan_db;
+
+-- 1. Bảng NguoiDung
+CREATE TABLE NguoiDung (
+    Ma_ND INT PRIMARY KEY AUTO_INCREMENT,
+    TenND VARCHAR(100),
+    MK VARCHAR(255),
+    Email VARCHAR(100) UNIQUE,
+    NgayTao DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+-- 2. Bảng DanhMuc
+CREATE TABLE DanhMuc (
+    Ma_DM INT PRIMARY KEY AUTO_INCREMENT,
+    TenDM VARCHAR(100),
+    MoTa TEXT,
+    Ma_ND INT,
+    FOREIGN KEY (Ma_ND) REFERENCES NguoiDung(Ma_ND)
+);
+
+-- 3. Bảng GhiChu
+CREATE TABLE GhiChu (
+    MaGC INT PRIMARY KEY AUTO_INCREMENT,
+    TieuDe VARCHAR(255),
+    VanBanTho TEXT,
+    NoiDungTomTat TEXT,
+    NgayTao DATETIME DEFAULT CURRENT_TIMESTAMP,
+    NgayCapNhat DATETIME ON UPDATE CURRENT_TIMESTAMP,
+    Ma_DM INT,
+    FOREIGN KEY (Ma_DM) REFERENCES DanhMuc(Ma_DM)
+);
+
+-- 4. Bảng TepDaPhuongTien
+CREATE TABLE TepDaPhuongTien (
+    MaTep INT PRIMARY KEY AUTO_INCREMENT,
+    TenTepGoc VARCHAR(255),
+    DuongDanLuuTru VARCHAR(255),
+    DinhDang VARCHAR(50),
+    DungLuong VARCHAR(20),
+    ThoiLuong VARCHAR(20),
+    NgayTaiLen DATETIME DEFAULT CURRENT_TIMESTAMP,
+    MaGC INT,
+    FOREIGN KEY (MaGC) REFERENCES GhiChu(MaGC)
+);
+
+-- 5. Bảng TuKhoa
+CREATE TABLE TuKhoa (
+    MaTuKhoa INT PRIMARY KEY AUTO_INCREMENT,
+    TenTuKhoa VARCHAR(50)
+);
+
+-- 6. Bảng ChiTietTuKhoa (Liên kết GhiChu - TuKhoa)
+CREATE TABLE ChiTietTuKhoa (
+    MaGC INT,
+    MaTuKhoa INT,
+    PRIMARY KEY (MaGC, MaTuKhoa),
+    FOREIGN KEY (MaGC) REFERENCES GhiChu(MaGC),
+    FOREIGN KEY (MaTuKhoa) REFERENCES TuKhoa(MaTuKhoa)
+);
+
+-- 7. Bảng GoiLuuTru (Gói dung lượng của người dùng)
+CREATE TABLE GoiLuuTru (
+    MaGoi INT PRIMARY KEY AUTO_INCREMENT,
+    TenGoi VARCHAR(50),
+    DungLuongDaDung VARCHAR(20),
+    Ma_ND INT,
+    FOREIGN KEY (Ma_ND) REFERENCES NguoiDung(Ma_ND)
+);
+
+
+/******************************************************************
+ * ĐỊA CHỈ FILE: public/.htaccess
+ ******************************************************************/
+
+RewriteEngine On
+
+# Bỏ qua nếu người dùng truy cập trực tiếp vào một file hoặc thư mục có thật (như css, js, hình ảnh)
+RewriteCond %{REQUEST_FILENAME} !-f
+RewriteCond %{REQUEST_FILENAME} !-d
+
+# Đẩy tất cả các request khác về index.php kèm theo tham số url
+RewriteRule ^(.*)$ index.php?url=$1 [QSA,L]
+
+
+/******************************************************************
+ * ĐỊA CHỈ FILE: public/css/style.css
+ ******************************************************************/
+
+
+
+
+/******************************************************************
+ * ĐỊA CHỈ FILE: public/index.php
+ ******************************************************************/
+
+<?php
+session_start();
+
+require_once __DIR__ . '/../config/database.php';
+require_once __DIR__ . '/../core/Router.php';
+
+$router = new Router();
+
+// KHAI BÁO CÁC ĐƯỜNG DẪN (ROUTES)
+// Auth
+$router->add('GET', '/login', 'AuthController@showLogin');
+$router->add('POST', '/login', 'AuthController@login');
+
+// Home
+$router->add('GET', '/', 'HomeController@index');
+
+// Lectures (Chức năng ghi âm cốt lõi)
+$router->add('GET', '/lectures', 'LectureController@index');
+$router->add('GET', '/lectures/create', 'LectureController@create');
+$router->add('POST', '/lectures/process-audio', 'LectureController@processAudio'); // Route gọi API AI
+
+// Chạy bộ định tuyến
+$router->dispatch();
+?>
+
+
+/******************************************************************
+ * ĐỊA CHỈ FILE: public/js/app.js
+ ******************************************************************/
+
+document.getElementById('uploadForm').addEventListener('submit', function(e) {
+    e.preventDefault();
+    
+    const fileInput = document.getElementById('fileInput');
+    const statusText = document.getElementById('statusText');
+    const resultBox = document.getElementById('resultBox');
+
+    if (fileInput.files.length === 0) {
+        alert("Vui lòng chọn file trước!");
+        return;
+    }
+
+    const formData = new FormData();
+    formData.append('mediaFile', fileInput.files[0]);
+
+    statusText.innerText = "Đang tải file lên AI, vui lòng chờ...";
+    statusText.style.color = "blue";
+    document.getElementById('uploadBtn').disabled = true;
+
+    fetch('/speech_to_text_project/public/lectures/process-audio', {
+        method: 'POST',
+        body: formData
+    })
+    .then(response => response.json())
+    .then(data => {
+        document.getElementById('uploadBtn').disabled = false;
+        if (data.status === 'success') {
+            statusText.innerText = "Thành công!";
+            statusText.style.color = "green";
+            resultBox.value = data.data;
+        } else {
+            statusText.innerText = "Lỗi: " + data.message;
+            statusText.style.color = "red";
+        }
+    })
+    .catch(error => {
+        document.getElementById('uploadBtn').disabled = false;
+        statusText.innerText = "Lỗi kết nối máy chủ!";
+        statusText.style.color = "red";
+    });
+});
+
+
+/******************************************************************
+ * ĐỊA CHỈ FILE: public/js/recorder.js
+ ******************************************************************/
+
+let mediaRecorder;
+let audioChunks = [];
+
+const recordBtn = document.getElementById('recordBtn');
+const stopBtn = document.getElementById('stopBtn');
+const statusText = document.getElementById('statusText');
+const resultBox = document.getElementById('resultBox');
+
+if (recordBtn && stopBtn) {
+    recordBtn.addEventListener('click', async () => {
+        try {
+            // Xin quyền sử dụng Micro
+            const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+            mediaRecorder = new MediaRecorder(stream);
+            audioChunks = [];
+
+            mediaRecorder.ondataavailable = event => {
+                if (event.data.size > 0) {
+                    audioChunks.push(event.data);
+                }
+            };
+
+            mediaRecorder.onstop = () => {
+                // Khi dừng, gom data lại thành Blob (file âm thanh)
+                const audioBlob = new Blob(audioChunks, { type: 'audio/webm' });
+                uploadAudio(audioBlob);
+            };
+
+            mediaRecorder.start();
+            recordBtn.disabled = true;
+            stopBtn.disabled = false;
+            statusText.innerText = "Đang ghi âm... Hãy nói gì đó.";
+            statusText.style.color = "red";
+        } catch (err) {
+            alert("Không thể truy cập Micro. Hãy kiểm tra quyền trên trình duyệt: " + err.message);
+        }
+    });
+
+    stopBtn.addEventListener('click', () => {
+        mediaRecorder.stop();
+        recordBtn.disabled = false;
+        stopBtn.disabled = true;
+        statusText.innerText = "Đang gửi lên AI để xử lý. Vui lòng chờ...";
+        statusText.style.color = "blue";
+    });
+}
+
+function uploadAudio(blob) {
+    const formData = new FormData();
+    // Tạo file tạm có tên recording.webm từ Blob
+    formData.append('mediaFile', blob, 'recording.webm');
+
+    // Bắn AJAX qua Route của Controller
+    fetch('/speech_to_text_project/public/lectures/process-audio', {
+        method: 'POST',
+        body: formData
+    })
+    .then(response => response.json())
+    .then(data => {
+        if (data.status === 'success') {
+            statusText.innerText = "Hoàn tất! Đã chuyển đổi âm thanh thành chữ.";
+            statusText.style.color = "green";
+            if (resultBox) {
+                resultBox.value = data.data; // Hiển thị text trả về vào một textarea
+            }
+        } else {
+            statusText.innerText = "Lỗi AI: " + data.message;
+            statusText.style.color = "red";
+        }
+    })
+    .catch(error => {
+        statusText.innerText = "Lỗi kết nối tới máy chủ!";
+        statusText.style.color = "red";
+        console.error(error);
+    });
+}
+
+
+/******************************************************************
+ * ĐỊA CHỈ FILE: README.md
+ ******************************************************************/
+
+
